@@ -73,6 +73,7 @@ export ANTHROPIC_API_KEY=sk-ant-...
 
 ```bash
 python tests/test_pipeline.py
+python tests/test_api.py
 ```
 
 ## サンプルデータについて

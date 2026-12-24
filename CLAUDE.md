@@ -28,6 +28,15 @@ uvicorn app.main:app --reload   # http://localhost:8000
 python -m pytest tests/ -q      # パイプラインのテスト（APIキー不要・モックで走る）
 ```
 
+## 依存ライブラリ
+
+- 直接使うものは `requirements.in` に書き、`requirements.txt` は下のコマンドで作る（全依存を `==` で固定。手で編集しない）
+- 版を上げるときは `--upgrade` を付けて作り直し、テストを通してから公開する
+
+```bash
+uv pip compile requirements.in --universal --python-version 3.12 -o requirements.txt
+```
+
 ## デプロイ
 
 Vercel（FastAPIフレームワーク自動検出）。ルート直下の `main.py` がエントリポイント。
