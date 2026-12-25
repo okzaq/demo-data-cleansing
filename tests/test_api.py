@@ -29,7 +29,7 @@ def _without_api_key():
 
 
 @contextmanager
-def _fake_claude(text: str):
+def _fake_claude(text: str, status: int = 200):
     """指定した本文を返す偽の Claude API。受け取ったリクエストのリストを渡す。"""
     received: list[dict] = []
 
@@ -47,7 +47,7 @@ def _fake_claude(text: str):
                 "stop_sequence": None,
                 "usage": {"input_tokens": 1, "output_tokens": 1},
             }).encode()
-            self.send_response(200)
+            self.send_response(status)
             self.send_header("content-type", "application/json")
             self.send_header("content-length", str(len(payload)))
             self.end_headers()
@@ -89,15 +89,51 @@ def test_upload_size_limit():
     assert _upload(b"a" * (MAX_UPLOAD_BYTES + 1)).status_code == 400
 
 
+def _verdicts(*items) -> str:
+    return json.dumps({"verdicts": [
+        {"pair_id": i, "same_entity": same, "same_probability": probability, "reason": "偽応答"}
+        for i, (same, probability) in enumerate(items)
+    ]}, ensure_ascii=False)
+
+
 def test_upload_judged_by_claude():
-    verdict = {"pair_id": 0, "same_entity": True, "confidence": 0.95, "reason": "偽応答"}
-    answer = json.dumps({"verdicts": [verdict]}, ensure_ascii=False)
-    with _fake_claude(answer) as received:
+    with _fake_claude(_verdicts((True, 0.95))) as received:
         response = _upload(SAMPLES["customers"].read_bytes())
     assert response.status_code == 200
     assert "偽応答" in response.text
     assert len(received) == 1
     assert received[0]["model"] == "claude-haiku-4-5"
+
+
+def _facilities(answer: str, status: int = 200) -> dict:
+    """施設サンプル（AIに回る組は2つ）を、偽の答えで処理する。"""
+    with _fake_claude(answer, status):
+        response = client.get("/api/clean/sample", params={"name": "facilities"})
+    assert response.status_code == 200
+    return response.json()
+
+
+def test_contradictory_answer_is_held():
+    # 「別」と判定しながら高い値を返す・範囲外の値を返す答えは、統合も別判定もせず保留にする
+    for item in ((False, 0.9), (True, 0.2), (True, 90)):
+        pairs = _facilities(_verdicts(item, (False, 0.1)))["ai_pairs"]
+        assert [p["verdict"] for p in pairs] == ["hold", "distinct"], item
+        assert pairs[0]["confidence"] is None
+        assert "食い違い" in pairs[0]["explanation"]
+
+
+def test_failed_judgement_keeps_rule_results():
+    # 401=APIのエラー、200=答えが途中で切れた場合
+    for answer, status in (("", 401), ('{"verdicts": [{"pair', 200)):
+        body = _facilities(answer, status)
+        assert body["ai_status"] == "failed"
+        assert [p["verdict"] for p in body["ai_pairs"]] == ["hold", "hold"]
+        assert body["summary"]["merged_groups"] == 2  # ルールの統合は残る
+
+
+def test_no_ambiguous_pairs():
+    body = _upload("氏名,電話番号\n山田 太郎,1\n佐藤 花子,2\n".encode()).json()
+    assert body["ai_status"] == "none"
 
 
 if __name__ == "__main__":

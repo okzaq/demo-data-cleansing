@@ -64,7 +64,7 @@ def run_pipeline(csv_text: str) -> dict[str, Any]:
     auto_pairs, rule_holds, ambiguous = find_candidates(cleaned_rows, field_map)
 
     # 3. 曖昧ペアのみAI判定
-    ai_pairs, ai_used = judge_pairs(ambiguous, cleaned_rows, field_map)
+    ai_pairs, ai_status = judge_pairs(ambiguous, cleaned_rows, field_map)
 
     # 4. グループ化（ルール確定 + AI確信マージ）
     merged_ai = [p for p in ai_pairs if p.verdict == "merge"]
@@ -99,7 +99,7 @@ def run_pipeline(csv_text: str) -> dict[str, Any]:
         "auto_pairs": [_pair_dict(p, cleaned_rows, field_map) for p in auto_pairs],
         "rule_holds": [_pair_dict(p, cleaned_rows, field_map) for p in rule_holds],
         "ai_pairs": [_pair_dict(p, cleaned_rows, field_map) for p in ai_pairs],
-        "ai_used": ai_used,
+        "ai_status": ai_status,
         "output_csv": out.getvalue(),
         "summary": {
             "total_rows": len(original_rows),

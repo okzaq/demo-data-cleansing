@@ -19,7 +19,7 @@ class MatchPair:
     index_b: int
     reason: str            # 候補になった根拠
     verdict: str = ""      # merge / hold / distinct
-    confidence: float = 0.0
+    confidence: float | None = 0.0  # 同一である確率（AIの答えを使えないときは None）
     explanation: str = ""
 
 

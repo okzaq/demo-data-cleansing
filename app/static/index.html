@@ -77,7 +77,7 @@
     </div>
     <p class="flow">
       処理の流れ: <b>① ルールベース整形</b>（全半角・空白・㈱表記・住所の丁目番地・電話/郵便番号の統一）
-      → <b>② ルールで確実な重複を統合</b>（メール一致など）
+      → <b>② ルールで確実な重複を統合</b>（メール一致など。改姓の可能性がある組は「保留」）
       → <b>③ 曖昧なペアだけAIが判定</b>（誤統合を防ぐため、確信度が低いものは「保留」として人間の確認に回します）
     </p>
     <div id="error" class="error hidden"></div>
@@ -127,8 +127,11 @@ async function run(fetcher) {
   $("#error").classList.add("hidden");
   try {
     const res = await fetcher();
-    const body = await res.json();
-    if (!res.ok) throw new Error(body.detail || "処理に失敗しました");
+    const body = await res.json().catch(() => null);  // 時間切れなどでJSON以外が返ることがある
+    if (!res.ok || !body) {
+      throw new Error(typeof body?.detail === "string"
+        ? body.detail : "処理に失敗しました。時間をおいて、もう一度お試しください。");
+    }
     lastResult = body;
     render(body);
   } catch (err) {
@@ -173,7 +176,12 @@ function render(r) {
     `<div class="stat"><div class="num">${num}</div><div class="label">${label}</div></div>`
   ).join("");
 
-  $("#ai-badge").textContent = r.ai_used ? "Claude APIによる判定" : "モック判定（APIキー未設定）";
+  $("#ai-badge").textContent = {
+    claude: "Claude APIによる判定",
+    mock: "モック判定（APIキー未設定）",
+    none: "AI判定なし（ルールだけで処理）",
+    failed: "AI判定に失敗（曖昧な組はすべて保留）",
+  }[r.ai_status];
 
   const verdictLabel = { merge: "統合", hold: "保留", distinct: "別と判定" };
   const pairRows = [];
@@ -191,7 +199,7 @@ function render(r) {
     pairRows.push(`<tr><td><span class="chip ${p.verdict}">${verdictLabel[p.verdict] || p.verdict}</span></td>
       <td>${esc(p.name_a)}</td><td>${esc(p.name_b)}</td>
       <td class="pair-reason">${esc(p.reason)}</td>
-      <td>${(p.confidence * 100).toFixed(0)}%</td><td class="pair-reason">${esc(p.explanation)}</td></tr>`);
+      <td>${p.confidence === null ? "—" : (p.confidence * 100).toFixed(0) + "%"}</td><td class="pair-reason">${esc(p.explanation)}</td></tr>`);
   }
   $("#pairs-table tbody").innerHTML =
     pairRows.join("") || `<tr><td colspan="6">重複候補は見つかりませんでした</td></tr>`;

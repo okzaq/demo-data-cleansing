@@ -10,12 +10,15 @@ ANTHROPIC_API_KEY が未設定の環境ではモック判定で動作する
 from __future__ import annotations
 
 import json
+import logging
 import os
 
 import anthropic
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, ValidationError
 
 from .matching import MatchPair
+
+logger = logging.getLogger(__name__)
 
 # デモ用途のためコスト最優先で Haiku を使用（判定タスクには十分な精度）
 MODEL = "claude-haiku-4-5"
@@ -33,8 +36,10 @@ SYSTEM_PROMPT = """\
 - 入力ミスの可能性（電話番号の1桁違い、メールのドメイン違い等）
 - 同姓同名の別人の可能性（生年月日や住所が明確に異なる場合）
 
-confidence は「同一である」ことへの確信度 (0.0〜1.0)。
-迷う場合は confidence を低めに出すこと。誤マージは誤分割より重大な事故である。
+same_probability は「2件が同一である」確率 (0.0〜1.0)。自分の判定への自信の度合いではない。
+同一だと考えるなら 0.5 以上、別だと考えるなら 0.5 未満にすること（確実に別なら 0.0 に近い値）。
+same_entity は same_probability が 0.5 以上のときだけ true にすること。
+迷う場合は same_probability を低めに出すこと。誤マージは誤分割より重大な事故である。
 reason は日本語で1文、判定根拠を書くこと。
 """
 
@@ -50,7 +55,9 @@ def _make_client() -> anthropic.Anthropic:
 class PairVerdict(BaseModel):
     pair_id: int
     same_entity: bool
-    confidence: float
+    same_probability: float = Field(
+        description="2件が同一である確率。0.0=確実に別、1.0=確実に同一。判定への自信の度合いではない"
+    )
     reason: str
 
 
@@ -71,17 +78,61 @@ def judge_pairs(
     pairs: list[MatchPair],
     rows: list[dict[str, str]],
     field_map: dict[str, str],
-) -> tuple[list[MatchPair], bool]:
+) -> tuple[list[MatchPair], str]:
     """曖昧ペアを判定し verdict / confidence / explanation を書き込む。
 
-    戻り値: (判定済みペア, AIを実際に使ったか)
+    戻り値: (判定済みペア, 判定の状態)
+    状態は claude=AIで判定 / mock=モック / none=判定する組なし / failed=AIが使えず全て保留
     """
     if not pairs:
-        return pairs, False
+        return pairs, "none"
 
     if not os.environ.get("ANTHROPIC_API_KEY"):
-        return _mock_judge(pairs, rows, field_map), False
+        return _mock_judge(pairs, rows, field_map), "mock"
 
+    try:
+        verdicts = _ask_claude(pairs, rows, field_map)
+    except (anthropic.APIError, ValidationError):
+        # 混雑・設定の誤り・答えの途中切れなど。整形とルールの結果は返し、曖昧な組は人の確認に回す
+        logger.exception("AI判定に失敗")
+        for pair in pairs:
+            _hold_without_ai(pair, "AI判定を実行できなかったため保留")
+        return pairs, "failed"
+
+    for idx, pair in enumerate(pairs):
+        verdict = verdicts.get(idx)
+        if verdict is None:
+            _hold_without_ai(pair, "AI判定が返らなかったため保留")
+            continue
+        probability = verdict.same_probability
+        consistent = verdict.same_entity == (probability >= HOLD_THRESHOLD)
+        if not 0 <= probability <= 1 or not consistent:
+            _hold_without_ai(
+                pair, f"AIの答えに食い違いがあるため保留（AIの説明: {verdict.reason}）"
+            )
+            continue
+        pair.confidence = probability
+        pair.explanation = verdict.reason
+        if probability >= MERGE_THRESHOLD:
+            pair.verdict = "merge"
+        elif probability >= HOLD_THRESHOLD:
+            pair.verdict = "hold"
+        else:
+            pair.verdict = "distinct"
+    return pairs, "claude"
+
+
+def _hold_without_ai(pair: MatchPair, explanation: str) -> None:
+    """AIの答えを使えないペアを、確信度なしの「保留」にする。"""
+    pair.verdict, pair.confidence, pair.explanation = "hold", None, explanation
+
+
+def _ask_claude(
+    pairs: list[MatchPair],
+    rows: list[dict[str, str]],
+    field_map: dict[str, str],
+) -> dict[int, PairVerdict]:
+    """全ペアを1リクエストで Claude に渡し、pair_id → 判定 を返す。"""
     payload = [
         {
             "pair_id": idx,
@@ -106,22 +157,8 @@ def judge_pairs(
         }],
         output_format=JudgeResponse,
     )
-    verdicts = {v.pair_id: v for v in response.parsed_output.verdicts}
-
-    for idx, pair in enumerate(pairs):
-        verdict = verdicts.get(idx)
-        if verdict is None:
-            pair.verdict, pair.explanation = "hold", "AI判定が返らなかったため保留"
-            continue
-        pair.confidence = verdict.confidence
-        pair.explanation = verdict.reason
-        if verdict.same_entity and verdict.confidence >= MERGE_THRESHOLD:
-            pair.verdict = "merge"
-        elif verdict.confidence >= HOLD_THRESHOLD:
-            pair.verdict = "hold"
-        else:
-            pair.verdict = "distinct"
-    return pairs, True
+    answer = response.parsed_output
+    return {v.pair_id: v for v in answer.verdicts} if answer else {}
 
 
 def _mock_judge(
