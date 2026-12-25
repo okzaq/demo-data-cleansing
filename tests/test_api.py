@@ -95,13 +95,13 @@ def test_upload_size_limit():
 
 def _verdicts(*items) -> str:
     return json.dumps({"verdicts": [
-        {"pair_id": i, "same_entity": same, "same_probability": probability, "reason": "偽応答"}
-        for i, (same, probability) in enumerate(items)
+        {"pair_id": i, "reason": "偽応答", "judgement": judgement, "same_probability": probability}
+        for i, (judgement, probability) in enumerate(items)
     ]}, ensure_ascii=False)
 
 
 def test_upload_judged_by_claude():
-    with _fake_claude(_verdicts((True, 0.95))) as received:
+    with _fake_claude(_verdicts(("same", 0.95))) as received:
         response = _upload(SAMPLES["customers"].read_bytes())
     assert response.status_code == 200
     assert "偽応答" in response.text
@@ -119,11 +119,20 @@ def _facilities(answer: str, status: int = 200, stop_reason: str = "end_turn") -
 
 def test_contradictory_answer_is_held():
     # 「別」と判定しながら高い値を返す・範囲外の値を返す答えは、統合も別判定もせず保留にする
-    for item in ((False, 0.9), (True, 0.2), (True, 90)):
-        pairs = _facilities(_verdicts(item, (False, 0.1)))["ai_pairs"]
+    for item in (("different", 0.9), ("same", 0.2), ("same", 90)):
+        pairs = _facilities(_verdicts(item, ("different", 0.1)))["ai_pairs"]
         assert [p["verdict"] for p in pairs] == ["hold", "distinct"], item
         assert pairs[0]["confidence"] is None
         assert "食い違い" in pairs[0]["explanation"]
+
+
+def test_unsure_answer_is_held_whatever_the_probability():
+    # 「迷う」なら、確率が境目を越えて揺れても統合や別にしない。範囲外の確率は表示しない
+    for probability, shown in ((0.6, 0.6), (0.45, None), (0.95, None)):
+        pair = _facilities(_verdicts(("unsure", probability), ("same", 0.7)))["ai_pairs"]
+        assert [p["verdict"] for p in pair] == ["hold", "hold"]
+        assert [p["confidence"] for p in pair] == [shown, 0.7]
+        assert pair[0]["explanation"] == "偽応答"
 
 
 def test_failed_judgement_keeps_rule_results():
@@ -131,7 +140,7 @@ def test_failed_judgement_keeps_rule_results():
     for answer, status, stop_reason in (
         ("", 401, "end_turn"),
         ('{"verdicts": [{"pair', 200, "max_tokens"),
-        (_verdicts((True, 0.95), (True, 0.95)), 200, "refusal"),
+        (_verdicts(("same", 0.95), ("same", 0.95)), 200, "refusal"),
     ):
         body = _facilities(answer, status, stop_reason)
         assert body["ai_status"] == "failed"
@@ -142,7 +151,7 @@ def test_failed_judgement_keeps_rule_results():
 def test_too_many_ambiguous_pairs():
     # 「山田 太郎」30行（435組）は互いに同名。似ているだけの1行が作る30組は、手がかりが弱い
     rows = ["氏名,住所", "山田 次郎," + "あ" * 1000] + [f"山田 太郎,架空市{i}" for i in range(30)]
-    with _fake_claude(_verdicts(*[(False, 0.1)] * MAX_AI_PAIRS)) as received:
+    with _fake_claude(_verdicts(*[("different", 0.1)] * MAX_AI_PAIRS)) as received:
         body = _upload("\n".join(rows).encode()).json()
     pairs = body["ai_pairs"]
     assert len(pairs) == 465

@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+from typing import Literal
 
 import anthropic
 from pydantic import BaseModel, Field, ValidationError
@@ -42,16 +43,14 @@ SYSTEM_PROMPT = f"""\
 - 入力ミスの可能性（電話番号の1桁違い、メールのドメイン違い等）
 - 同姓同名の別人の可能性（生年月日や住所が明確に異なる場合）
 
-same_probability は「2件が同一である」確率 (0.0〜1.0)。自分の判定への自信の度合いではない。
-次の目安で付けること:
-- {MERGE_THRESHOLD} 以上: 同一だと言い切れる。違いは表記揺れや1桁の入力ミスだけで説明できる
-- {HOLD_THRESHOLD} 以上 {MERGE_THRESHOLD} 未満: 名前などが一致し同一の可能性は残るが、決め手がない（生年月日が空欄など）。人が確認する。
-  氏名が一致し生年月日が空欄の組は、転居や番号変更もあり得るので、電話番号や番地の違いだけで {HOLD_THRESHOLD} 未満にしない
-- {HOLD_THRESHOLD} 未満: 別だと言える根拠がある（施設の種類が違うなど）。両方に生年月日があり、
-  1桁の入力ミスでは説明できないほど違うなら、名前・勤務先・電話番号が似ていても必ずここに入れる
-迷う場合は {MERGE_THRESHOLD} 以上を付けないこと。誤マージは誤分割より重大な事故である。
-same_entity は same_probability が {HOLD_THRESHOLD} 以上のときだけ true にすること。
-reason は日本語で1文、判定根拠を書くこと。先に reason を書き、その結論に合う same_probability を付けること。
+まず reason に判定根拠を日本語で1文書き、その結論に合う judgement を次の3つから選ぶこと。
+same_probability は「2件が同一である」確率 (0.0〜1.0) で、選んだ judgement の範囲で付けること。自分の判定への自信の度合いではない。
+- same（{MERGE_THRESHOLD} 以上）: 同一だと言い切れる。違いは表記揺れや1桁の入力ミスだけで説明できる
+- unsure（{HOLD_THRESHOLD} 以上 {MERGE_THRESHOLD} 未満）: 名前などが一致し同一の可能性は残るが、決め手がない（生年月日が空欄など）。人が確認する。
+  氏名が一致し生年月日が空欄の組は、転居や番号変更もあり得るので、電話番号や番地の違いだけで different にしない
+- different（{HOLD_THRESHOLD} 未満）: 別だと言える根拠がある（施設の種類が違うなど）。両方に生年月日があり、
+  1桁の入力ミスでは説明できないほど違うなら、名前・勤務先・電話番号が似ていても必ず different にする
+迷う場合は same を選ばないこと。誤マージは誤分割より重大な事故である。
 """
 
 
@@ -67,10 +66,10 @@ class PairVerdict(BaseModel):
     # AIはこの順に書く。理由より先に数字を書かせると、理由と合わない数字になりやすい
     pair_id: int
     reason: str
+    judgement: Literal["same", "unsure", "different"]
     same_probability: float = Field(
         description="2件が同一である確率。0.0=確実に別、1.0=確実に同一。判定への自信の度合いではない"
     )
-    same_entity: bool
 
 
 class JudgeResponse(BaseModel):
@@ -128,20 +127,21 @@ def judge_pairs(
             _hold_without_ai(pair, "AI判定が返らなかったため保留")
             continue
         probability = verdict.same_probability
-        consistent = verdict.same_entity == (probability >= HOLD_THRESHOLD)
-        if not 0 <= probability <= 1 or not consistent:
+        in_hold_range = HOLD_THRESHOLD <= probability < MERGE_THRESHOLD
+        pair.confidence = probability
+        pair.explanation = verdict.reason
+        # 統合と「別」は、AIの3択と確率がそろったときだけ。境目の数字の揺れで結論を変えない
+        if verdict.judgement == "same" and MERGE_THRESHOLD <= probability <= 1:
+            pair.verdict = "merge"
+        elif verdict.judgement == "different" and 0 <= probability < HOLD_THRESHOLD:
+            pair.verdict = "distinct"
+        elif verdict.judgement == "unsure" or (verdict.judgement == "same" and in_hold_range):
+            pair.verdict = "hold"
+            pair.confidence = probability if in_hold_range else None
+        else:
             _hold_without_ai(
                 pair, f"AIの答えに食い違いがあるため保留（AIの説明: {verdict.reason}）"
             )
-            continue
-        pair.confidence = probability
-        pair.explanation = verdict.reason
-        if probability >= MERGE_THRESHOLD:
-            pair.verdict = "merge"
-        elif probability >= HOLD_THRESHOLD:
-            pair.verdict = "hold"
-        else:
-            pair.verdict = "distinct"
     return pairs, "claude"
 
 
