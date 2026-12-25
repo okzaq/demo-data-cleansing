@@ -48,6 +48,8 @@
   .chip.distinct { background: var(--ng-soft); color: var(--ng); }
   .chip.group { background: var(--accent-soft); color: var(--accent); }
   .pair-reason { color: var(--sub); font-size: .76rem; }
+  /* 判定理由は全文を読めるよう折り返す（狭い画面では最小幅を保ち、表ごと横スクロール） */
+  #pairs-table td:nth-child(6) { white-space: normal; overflow-wrap: anywhere; min-width: 280px; }
   .error { background: #fee2e2; color: #b91c1c; padding: 10px 14px; border-radius: 8px; font-size: .88rem; }
   .hidden { display: none; }
   footer { font-size: .78rem; color: var(--sub); text-align: center; margin-top: 40px; }
