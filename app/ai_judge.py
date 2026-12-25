@@ -51,7 +51,7 @@ same_probability は「2件が同一である」確率 (0.0〜1.0)。自分の�
   1桁の入力ミスでは説明できないほど違うなら、名前・勤務先・電話番号が似ていても必ずここに入れる
 迷う場合は {MERGE_THRESHOLD} 以上を付けないこと。誤マージは誤分割より重大な事故である。
 same_entity は same_probability が {HOLD_THRESHOLD} 以上のときだけ true にすること。
-reason は日本語で1文、判定根拠を書くこと。
+reason は日本語で1文、判定根拠を書くこと。先に reason を書き、その結論に合う same_probability を付けること。
 """
 
 
@@ -64,12 +64,13 @@ def _make_client() -> anthropic.Anthropic:
 
 
 class PairVerdict(BaseModel):
+    # AIはこの順に書く。理由より先に数字を書かせると、理由と合わない数字になりやすい
     pair_id: int
-    same_entity: bool
+    reason: str
     same_probability: float = Field(
         description="2件が同一である確率。0.0=確実に別、1.0=確実に同一。判定への自信の度合いではない"
     )
-    reason: str
+    same_entity: bool
 
 
 class JudgeResponse(BaseModel):
