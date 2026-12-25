@@ -21,7 +21,9 @@ from .matching import MatchPair
 logger = logging.getLogger(__name__)
 
 # デモ用途のためコスト最優先で Haiku を使用（判定タスクには十分な精度）
-MODEL = "claude-haiku-4-5"
+MODEL = "claude-haiku-5-5"
+EFFORT = "medium"         # AIがどれだけ考えてから答えるか
+MAX_OUTPUT_TOKENS = 16000  # 考える分も含む上限。超えると答えが途切れ、全て保留になる
 
 MERGE_THRESHOLD = 0.85   # これ以上の確信度で「同一」→ マージ
 HOLD_THRESHOLD = 0.5     # これ以上なら「保留」アラート、未満は別人と確定
@@ -68,6 +70,10 @@ class JudgeResponse(BaseModel):
     verdicts: list[PairVerdict]
 
 
+class JudgeError(Exception):
+    """AIが最後まで答えなかった（安全上の理由で断った・途中で切れたなど）。"""
+
+
 def _format_record(row: dict[str, str], field_map: dict[str, str]) -> dict[str, str]:
     """AIに渡すレコード表現。マッピング済みフィールドのみ（余計な列は渡さない）。"""
     return {
@@ -95,8 +101,8 @@ def judge_pairs(
 
     try:
         verdicts = _ask_claude(pairs, rows, field_map)
-    except (anthropic.APIError, ValidationError):
-        # 混雑・設定の誤り・答えの途中切れなど。整形とルールの結果は返し、曖昧な組は人の確認に回す
+    except (anthropic.APIError, ValidationError, JudgeError):
+        # 混雑・設定の誤り・答えの途中切れ・回答の拒否など。整形とルールの結果は返し、曖昧な組は人の確認に回す
         logger.exception("AI判定に失敗")
         for pair in pairs:
             _hold_without_ai(pair, "AI判定を実行できなかったため保留")
@@ -149,7 +155,8 @@ def _ask_claude(
     client = _make_client()
     response = client.messages.parse(
         model=MODEL,
-        max_tokens=8000,
+        max_tokens=MAX_OUTPUT_TOKENS,
+        output_config={"effort": EFFORT},
         system=SYSTEM_PROMPT,
         messages=[{
             "role": "user",
@@ -161,7 +168,9 @@ def _ask_claude(
         output_format=JudgeResponse,
     )
     answer = response.parsed_output
-    return {v.pair_id: v for v in answer.verdicts} if answer else {}
+    if response.stop_reason != "end_turn" or answer is None:
+        raise JudgeError(response.stop_reason)
+    return {v.pair_id: v for v in answer.verdicts}
 
 
 def _mock_judge(

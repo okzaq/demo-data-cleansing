@@ -29,7 +29,7 @@ def _without_api_key():
 
 
 @contextmanager
-def _fake_claude(text: str, status: int = 200):
+def _fake_claude(text: str, status: int = 200, stop_reason: str = "end_turn"):
     """指定した本文を返す偽の Claude API。受け取ったリクエストのリストを渡す。"""
     received: list[dict] = []
 
@@ -42,8 +42,11 @@ def _fake_claude(text: str, status: int = 200):
                 "type": "message",
                 "role": "assistant",
                 "model": body["model"],
-                "content": [{"type": "text", "text": text}],
-                "stop_reason": "end_turn",
+                "content": [
+                    {"type": "thinking", "thinking": "", "signature": "test"},
+                    {"type": "text", "text": text},
+                ],
+                "stop_reason": stop_reason,
                 "stop_sequence": None,
                 "usage": {"input_tokens": 1, "output_tokens": 1},
             }).encode()
@@ -102,12 +105,12 @@ def test_upload_judged_by_claude():
     assert response.status_code == 200
     assert "偽応答" in response.text
     assert len(received) == 1
-    assert received[0]["model"] == "claude-haiku-4-5"
+    assert received[0]["model"] == "claude-haiku-5-5"
 
 
-def _facilities(answer: str, status: int = 200) -> dict:
+def _facilities(answer: str, status: int = 200, stop_reason: str = "end_turn") -> dict:
     """施設サンプル（AIに回る組は2つ）を、偽の答えで処理する。"""
-    with _fake_claude(answer, status):
+    with _fake_claude(answer, status, stop_reason):
         response = client.get("/api/clean/sample", params={"name": "facilities"})
     assert response.status_code == 200
     return response.json()
@@ -123,9 +126,13 @@ def test_contradictory_answer_is_held():
 
 
 def test_failed_judgement_keeps_rule_results():
-    # 401=APIのエラー、200=答えが途中で切れた場合
-    for answer, status in (("", 401), ('{"verdicts": [{"pair', 200)):
-        body = _facilities(answer, status)
+    # APIのエラー・答えの途中切れ・AIが回答を断った場合
+    for answer, status, stop_reason in (
+        ("", 401, "end_turn"),
+        ('{"verdicts": [{"pair', 200, "max_tokens"),
+        (_verdicts((True, 0.95), (True, 0.95)), 200, "refusal"),
+    ):
+        body = _facilities(answer, status, stop_reason)
         assert body["ai_status"] == "failed"
         assert [p["verdict"] for p in body["ai_pairs"]] == ["hold", "hold"]
         assert body["summary"]["merged_groups"] == 2  # ルールの統合は残る
