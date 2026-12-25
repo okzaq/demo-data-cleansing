@@ -182,6 +182,11 @@ function render(r) {
       <td>${esc(p.name_a)}</td><td>${esc(p.name_b)}</td>
       <td class="pair-reason">${esc(p.reason)}</td><td>—</td><td class="pair-reason">ルールで確定</td></tr>`);
   }
+  for (const p of r.rule_holds) {
+    pairRows.push(`<tr><td><span class="chip hold">保留（ルール確定）</span></td>
+      <td>${esc(p.name_a)}</td><td>${esc(p.name_b)}</td>
+      <td class="pair-reason">${esc(p.reason)}</td><td>—</td><td class="pair-reason">${esc(p.explanation)}</td></tr>`);
+  }
   for (const p of r.ai_pairs) {
     pairRows.push(`<tr><td><span class="chip ${p.verdict}">${verdictLabel[p.verdict] || p.verdict}</span></td>
       <td>${esc(p.name_a)}</td><td>${esc(p.name_b)}</td>
@@ -194,7 +199,7 @@ function render(r) {
   const groupOf = {};
   r.groups.forEach((g, i) => g.forEach(idx => groupOf[idx] = i + 1));
   const holdIdx = new Set();
-  r.ai_pairs.filter(p => p.verdict === "hold")
+  [...r.rule_holds, ...r.ai_pairs.filter(p => p.verdict === "hold")]
     .forEach(p => { holdIdx.add(p.index_a); holdIdx.add(p.index_b); });
 
   $("#data-table thead").innerHTML =

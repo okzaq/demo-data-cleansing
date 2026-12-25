@@ -60,15 +60,15 @@ def run_pipeline(csv_text: str) -> dict[str, Any]:
         cleaned_rows.append(cleaned)
         changed_cells.append(changed)
 
-    # 2. 突合候補の抽出（ルール確定 + 曖昧）
-    auto_pairs, ambiguous = find_candidates(cleaned_rows, field_map)
+    # 2. 突合候補の抽出（ルール確定 + ルール保留 + 曖昧）
+    auto_pairs, rule_holds, ambiguous = find_candidates(cleaned_rows, field_map)
 
     # 3. 曖昧ペアのみAI判定
     ai_pairs, ai_used = judge_pairs(ambiguous, cleaned_rows, field_map)
 
     # 4. グループ化（ルール確定 + AI確信マージ）
     merged_ai = [p for p in ai_pairs if p.verdict == "merge"]
-    holds = [p for p in ai_pairs if p.verdict == "hold"]
+    holds = rule_holds + [p for p in ai_pairs if p.verdict == "hold"]
     groups = build_groups(len(cleaned_rows), auto_pairs, merged_ai)
 
     # 5. 出力CSV（グループIDと保留フラグを付与）
@@ -97,6 +97,7 @@ def run_pipeline(csv_text: str) -> dict[str, Any]:
         "changed_cells": changed_cells,
         "groups": groups,
         "auto_pairs": [_pair_dict(p, cleaned_rows, field_map) for p in auto_pairs],
+        "rule_holds": [_pair_dict(p, cleaned_rows, field_map) for p in rule_holds],
         "ai_pairs": [_pair_dict(p, cleaned_rows, field_map) for p in ai_pairs],
         "ai_used": ai_used,
         "output_csv": out.getvalue(),

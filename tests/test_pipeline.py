@@ -5,6 +5,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from app.matching import find_candidates  # noqa: E402
 from app.normalize import (  # noqa: E402
     detect_fields,
     normalize_address,
@@ -50,7 +51,7 @@ def test_pipeline_customers():
     csv_text = (DATA_DIR / "sample_customers.csv").read_text(encoding="utf-8-sig")
     result = run_pipeline(csv_text)
 
-    assert result["summary"]["total_rows"] == 24
+    assert result["summary"]["total_rows"] == 26
     # ルール確定: C001/C002 はメール一致で必ず統合される
     assert any(
         {p["index_a"], p["index_b"]} == {0, 1} for p in result["auto_pairs"]
@@ -63,8 +64,30 @@ def test_pipeline_customers():
     ai_pairs = [{p["index_a"], p["index_b"]} for p in result["ai_pairs"]]
     assert {20, 21} in ai_pairs
     assert {22, 23} in ai_pairs
+    # 改姓・転居の見本は、AIに回さずルールで保留になる
+    assert [{p["index_a"], p["index_b"]} for p in result["rule_holds"]] == [{24, 25}]
+    assert {24, 25} not in ai_pairs
+    assert not any({24, 25} & set(group) for group in result["groups"])
+    assert all(line.endswith(",保留") for line in result["output_csv"].splitlines()[25:27])
     # 出力CSVに付加列がある
     assert "名寄せグループ" in result["output_csv"].splitlines()[0]
+
+
+def test_hold_same_phone_and_birthdate():
+    field_map = {f: f for f in ("name", "phone", "birthdate")}
+
+    def held(name_b="石井 遥", phone_b="09033334444", birth_a="1992-09-17", birth_b="1992-09-17"):
+        rows = [
+            {"name": "長谷川 遥", "phone": "09033334444", "birthdate": birth_a},
+            {"name": name_b, "phone": phone_b, "birthdate": birth_b},
+        ]
+        return len(find_candidates(rows, field_map)[1]) == 1
+
+    assert held()
+    assert not held(name_b="長谷川 遙")  # 名前も似ていればルールで統合
+    assert not held(phone_b="0110000000")
+    assert not held(birth_b="1990-01-01")
+    assert not held(birth_a="", birth_b="")  # 空欄どうしは一致とみなさない
 
 
 def test_pipeline_facilities():

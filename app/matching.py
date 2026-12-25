@@ -2,8 +2,9 @@
 
 方針: すべてをAI任せにしない。
   1. ルールで確実に判定できるペア（メール一致・電話一致など）は即マージ
-  2. ルールで曖昧なペア（名前が似ている等）だけをAI判定に回す
-  3. AIでも確信が持てないペアは「保留」として人間の確認に委ねる
+  2. 電話番号と生年月日が一致するのに名前が違うペア（改姓など）は、AIに回さず「保留」にする
+  3. ルールで曖昧なペア（名前が似ている等）だけをAI判定に回す
+  4. AIでも確信が持てないペアは「保留」として人間の確認に委ねる
 """
 
 from __future__ import annotations
@@ -59,13 +60,14 @@ def _similarity(a: str, b: str) -> float:
 
 def find_candidates(
     rows: list[dict[str, str]], field_map: dict[str, str]
-) -> tuple[list[MatchPair], list[MatchPair]]:
-    """全行を突き合わせ、(ルール確定ペア, AI判定行きペア) を返す。
+) -> tuple[list[MatchPair], list[MatchPair], list[MatchPair]]:
+    """全行を突き合わせ、(ルール確定ペア, ルール保留ペア, AI判定行きペア) を返す。
 
     行数は最大500件（API側で制限）のため総当たりで十分。
     実案件で数万件規模を扱う場合はブロッキングキーで候補を絞る設計にする。
     """
     auto: list[MatchPair] = []
+    held: list[MatchPair] = []
     ambiguous: list[MatchPair] = []
 
     for i in range(len(rows)):
@@ -89,6 +91,14 @@ def find_candidates(
                 auto.append(MatchPair(i, j, "フリガナと生年月日が一致"))
                 continue
 
+            # --- 改姓・転居の可能性: 双子の家族などもあり得るため統合せず、人の確認に回す ---
+            if phone_a and phone_a == phone_b and birth_a and birth_a == birth_b:
+                held.append(MatchPair(
+                    i, j, "電話番号と生年月日が一致（名前は不一致）", verdict="hold",
+                    explanation="改姓や転居をした同一人物の可能性があるため、AIに回さずルールで保留",
+                ))
+                continue
+
             # --- 曖昧: AI判定に回す ---
             if name_sim >= 0.75:
                 ambiguous.append(MatchPair(i, j, f"名前の類似度 {name_sim:.2f}"))
@@ -101,7 +111,7 @@ def find_candidates(
                     MatchPair(i, j, f"名前 {name_sim:.2f}・住所 {addr_sim:.2f} が類似")
                 )
 
-    return auto, ambiguous
+    return auto, held, ambiguous
 
 
 def build_groups(
