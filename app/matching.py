@@ -21,6 +21,7 @@ class MatchPair:
     verdict: str = ""      # merge / hold / distinct
     confidence: float | None = 0.0  # 同一である確率（AIの答えを使えないときは None）
     explanation: str = ""
+    strength: float = 0.0  # 手がかりの強さ。組が多すぎるとき、強い順にAIへ送る
 
 
 @dataclass
@@ -101,15 +102,15 @@ def find_candidates(
 
             # --- 曖昧: AI判定に回す ---
             if name_sim >= 0.75:
-                ambiguous.append(MatchPair(i, j, f"名前の類似度 {name_sim:.2f}"))
+                ambiguous.append(MatchPair(i, j, f"名前の類似度 {name_sim:.2f}", strength=name_sim))
             elif kana_a and kana_a == kana_b:
-                ambiguous.append(MatchPair(i, j, "フリガナが一致（他の項目は不一致）"))
+                ambiguous.append(MatchPair(i, j, "フリガナが一致（他の項目は不一致）", strength=1.0))
             elif phone_a and phone_a == phone_b:
-                ambiguous.append(MatchPair(i, j, "電話番号のみ一致"))
+                ambiguous.append(MatchPair(i, j, "電話番号のみ一致", strength=1.0))
             elif name_sim >= 0.55 and addr_sim >= 0.7:
-                ambiguous.append(
-                    MatchPair(i, j, f"名前 {name_sim:.2f}・住所 {addr_sim:.2f} が類似")
-                )
+                ambiguous.append(MatchPair(
+                    i, j, f"名前 {name_sim:.2f}・住所 {addr_sim:.2f} が類似", strength=name_sim
+                ))
 
     return auto, held, ambiguous
 

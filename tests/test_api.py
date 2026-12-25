@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+from app.ai_judge import MAX_AI_PAIRS, MAX_FIELD_CHARS  # noqa: E402
 from app.main import MAX_UPLOAD_BYTES, SAMPLES, app  # noqa: E402
 
 client = TestClient(app)
@@ -136,6 +137,20 @@ def test_failed_judgement_keeps_rule_results():
         assert body["ai_status"] == "failed"
         assert [p["verdict"] for p in body["ai_pairs"]] == ["hold", "hold"]
         assert body["summary"]["merged_groups"] == 2  # ルールの統合は残る
+
+
+def test_too_many_ambiguous_pairs():
+    # 「山田 太郎」30行（435組）は互いに同名。似ているだけの1行が作る30組は、手がかりが弱い
+    rows = ["氏名,住所", "山田 次郎," + "あ" * 1000] + [f"山田 太郎,架空市{i}" for i in range(30)]
+    with _fake_claude(_verdicts(*[(False, 0.1)] * MAX_AI_PAIRS)) as received:
+        body = _upload("\n".join(rows).encode()).json()
+    pairs = body["ai_pairs"]
+    assert len(pairs) == 465
+    judged = [p for p in pairs if p["verdict"] == "distinct"]
+    assert len(judged) == MAX_AI_PAIRS
+    assert all(p["name_a"] == p["name_b"] for p in judged)
+    assert all("残りは保留" in p["explanation"] for p in pairs if p["verdict"] == "hold")
+    assert "あ" * (MAX_FIELD_CHARS + 1) not in received[0]["messages"][0]["content"]
 
 
 def test_no_ambiguous_pairs():

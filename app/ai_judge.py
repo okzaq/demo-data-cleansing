@@ -25,6 +25,10 @@ MODEL = "claude-haiku-5-5"
 EFFORT = "medium"         # AIがどれだけ考えてから答えるか
 MAX_OUTPUT_TOKENS = 16000  # 考える分も含む上限。超えると答えが途切れ、全て保留になる
 
+# 1回でAIに送る量の上限（答えの途切れとコスト暴走の防止）
+MAX_AI_PAIRS = 100       # 超えた分は手がかりの弱い順に「保留」へ回す
+MAX_FIELD_CHARS = 200    # 1項目の文字数。超えた分は切り捨てて送る
+
 MERGE_THRESHOLD = 0.85   # これ以上の確信度で「同一」→ マージ
 HOLD_THRESHOLD = 0.5     # これ以上なら「保留」アラート、未満は別人と確定
 
@@ -42,7 +46,8 @@ same_probability は「2件が同一である」確率 (0.0〜1.0)。自分の�
 次の目安で付けること:
 - {MERGE_THRESHOLD} 以上: 同一だと言い切れる。違いは表記揺れや1桁の入力ミスだけで説明できる
 - {HOLD_THRESHOLD} 以上 {MERGE_THRESHOLD} 未満: 名前などが一致し同一の可能性は残るが、決め手がない（生年月日が空欄など）。人が確認する
-- {HOLD_THRESHOLD} 未満: 別だと言える根拠がある（生年月日が違う、施設の種類が違うなど）
+- {HOLD_THRESHOLD} 未満: 別だと言える根拠がある（施設の種類が違うなど）。両方に生年月日があり、
+  1桁の入力ミスでは説明できないほど違うなら、名前・勤務先・電話番号が似ていても必ずここに入れる
 迷う場合は {MERGE_THRESHOLD} 以上を付けないこと。誤マージは誤分割より重大な事故である。
 same_entity は same_probability が {HOLD_THRESHOLD} 以上のときだけ true にすること。
 reason は日本語で1文、判定根拠を書くこと。
@@ -77,7 +82,7 @@ class JudgeError(Exception):
 def _format_record(row: dict[str, str], field_map: dict[str, str]) -> dict[str, str]:
     """AIに渡すレコード表現。マッピング済みフィールドのみ（余計な列は渡さない）。"""
     return {
-        f: row.get(header, "")
+        f: row.get(header, "")[:MAX_FIELD_CHARS]
         for f, header in field_map.items()
         if row.get(header, "")
     }
@@ -99,16 +104,23 @@ def judge_pairs(
     if not os.environ.get("ANTHROPIC_API_KEY"):
         return _mock_judge(pairs, rows, field_map), "mock"
 
+    ranked = sorted(pairs, key=lambda p: p.strength, reverse=True)
+    asked = ranked[:MAX_AI_PAIRS]
+    for pair in ranked[MAX_AI_PAIRS:]:
+        _hold_without_ai(
+            pair, f"曖昧な組が多いため、デモ版では手がかりの強い{MAX_AI_PAIRS}組だけをAIで判定し、残りは保留"
+        )
+
     try:
-        verdicts = _ask_claude(pairs, rows, field_map)
+        verdicts = _ask_claude(asked, rows, field_map)
     except (anthropic.APIError, ValidationError, JudgeError):
         # 混雑・設定の誤り・答えの途中切れ・回答の拒否など。整形とルールの結果は返し、曖昧な組は人の確認に回す
         logger.exception("AI判定に失敗")
-        for pair in pairs:
+        for pair in asked:
             _hold_without_ai(pair, "AI判定を実行できなかったため保留")
         return pairs, "failed"
 
-    for idx, pair in enumerate(pairs):
+    for idx, pair in enumerate(asked):
         verdict = verdicts.get(idx)
         if verdict is None:
             _hold_without_ai(pair, "AI判定が返らなかったため保留")
@@ -141,7 +153,7 @@ def _ask_claude(
     rows: list[dict[str, str]],
     field_map: dict[str, str],
 ) -> dict[int, PairVerdict]:
-    """全ペアを1リクエストで Claude に渡し、pair_id → 判定 を返す。"""
+    """渡されたペアを1リクエストで Claude に渡し、pair_id → 判定 を返す。"""
     payload = [
         {
             "pair_id": idx,
