@@ -50,7 +50,7 @@ def test_pipeline_customers():
     csv_text = (DATA_DIR / "sample_customers.csv").read_text(encoding="utf-8-sig")
     result = run_pipeline(csv_text)
 
-    assert result["summary"]["total_rows"] == 20
+    assert result["summary"]["total_rows"] == 24
     # ルール確定: C001/C002 はメール一致で必ず統合される
     assert any(
         {p["index_a"], p["index_b"]} == {0, 1} for p in result["auto_pairs"]
@@ -59,6 +59,10 @@ def test_pipeline_customers():
     # 曖昧ペアがAI判定（モック）に回っている
     assert len(result["ai_pairs"]) > 0
     assert all(p["verdict"] in ("merge", "hold", "distinct") for p in result["ai_pairs"])
+    # 生年月日が空で住所・連絡先も違う同姓同名（保留の見本）は、ルールで統合せずAI判定に回る
+    ai_pairs = [{p["index_a"], p["index_b"]} for p in result["ai_pairs"]]
+    assert {20, 21} in ai_pairs
+    assert {22, 23} in ai_pairs
     # 出力CSVに付加列がある
     assert "名寄せグループ" in result["output_csv"].splitlines()[0]
 
